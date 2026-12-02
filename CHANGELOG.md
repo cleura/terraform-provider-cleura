@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.4.1
+
+This release fixes planning a `cleura_gardener_shoot` whose `shoot_provider` isn't known yet.
+
+### Fixed
+
+- **`cleura_gardener_shoot` plans when `shoot_provider` is unknown or null.**
+  A `shoot_provider`, `infrastructure_config` or `workers` built from a value known only after apply no longer fails the plan with `Attribute Missing: floating_pool_name is missing from object`.
+  On an existing cluster, an unknown `floating_pool_name` or `load_balancer_provider` plans a replacement, as with any other setting that can't change in place.
+  The Crossplane provider can now observe a cluster read-only (`managementPolicies: ["Observe"]` with an empty `forProvider`), which sends a null `shoot_provider`.
+
 ## v0.4.0
 
 This release adds OIDC sign-in for Gardener clusters and Cleura's Recovery service for block volumes.
