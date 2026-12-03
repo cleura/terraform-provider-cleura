@@ -7,7 +7,7 @@ This release fixes planning a `cleura_gardener_shoot` whose `shoot_provider` isn
 ### Fixed
 
 - **Destroying a `cleura_gardener_shoot` waits for the cluster to be deleted.**
-  The wait now ends only when the cluster is gone, or fails when its delete operation fails.
+  The wait now ends only when the cluster is gone, or fails when Gardener reports the delete as `Failed`; a delete that Gardener retries (`Error` or `Aborted`) is waited for.
   It used to look at whatever operation ran last: destroying a cluster that was still reconciling failed with `Shoot reconciliation failed: last operation state: Aborted`, and destroying a stable cluster could return while it was still being deleted.
   A destroy run again while a delete is in progress, for example after an interrupted one or a Crossplane retry, now waits for that delete instead of failing with `API error 409` (`Shoot is already marked for deletion`).
 - **`cleura_gardener_shoot` plans when `shoot_provider` is unknown or null.**

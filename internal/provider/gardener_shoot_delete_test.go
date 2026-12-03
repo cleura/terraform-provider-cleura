@@ -112,9 +112,15 @@ func TestWaitForShootDelete(t *testing.T) {
 			wantErr: "Shoot deletion failed",
 		},
 		{
-			name:    "an aborted delete is an error",
-			replies: []fakeShootReply{shootWithLastOp("Delete", "Aborted", 50)},
-			wantErr: "Shoot deletion failed",
+			// Seen live: Delete/Aborted resumed by itself after about 80 seconds,
+			// and Delete/Error ("Operation will be retried") during a seed outage
+			// finished once the seed recovered.
+			name: "an aborted or erroring delete keeps polling",
+			replies: []fakeShootReply{
+				shootWithLastOp("Delete", "Aborted", 98), shootWithLastOp("Delete", "Processing", 97),
+				shootWithLastOp("Delete", "Error", 97), shootWithLastOp("Delete", "Processing", 91), gone,
+			},
+			minPolls: 5,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

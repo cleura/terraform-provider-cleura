@@ -121,9 +121,11 @@ func WaitForShootReconcile(ctx context.Context, client *cleura.Client, gardenerR
 			// Only a 404 (handled above) means the shoot is gone. Right after the
 			// DELETE, last_operation is often still the previous operation: a
 			// reconcile the delete aborted (state Aborted) or one that finished
-			// (Succeeded, progress 100). Neither says anything about the delete, so
-			// only a failed Delete operation ends the wait early.
-			if lastOp != nil && lastOp.Type == api.Delete && isFailedShootOperation(lastOp.State) {
+			// (Succeeded, progress 100). Neither says anything about the delete.
+			// A Delete operation in Error or Aborted isn't final either: Gardener
+			// retries it (seen live on public/Sto2, 2026-12-03, both resumed and
+			// finished). Only Failed is final; anything else runs to the timeout.
+			if lastOp != nil && lastOp.Type == api.Delete && lastOp.State == api.GardenerShootLastOperationStateFailed {
 				diagnostics.AddError("Shoot deletion failed",
 					fmt.Sprintf("last operation state: %s, description: %s", lastOp.State, lastOp.Description))
 				return diagnostics
