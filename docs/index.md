@@ -62,9 +62,9 @@ terraform {
 # environment variables; both take precedence over the CLI.
 #
 # region and project_id are never taken from the CLI: set them here (or via
-# CLEURA_REGION / CLEURA_PROJECT_ID). project_id is the default project for the
-# Gardener resources and cleura_openstack_volume_recovery_service, which can
-# also set their own.
+# CLEURA_REGION / CLEURA_PROJECT_ID). project_id is the default project for
+# Gardener clusters and their kubeconfigs, and for
+# cleura_openstack_volume_recovery_service; each can also set its own.
 provider "cleura" {
   cloud      = "public" # "public", "compliant", or a private cloud name
   region     = "Sto2"
@@ -109,7 +109,7 @@ but `cleura login` and the environment variables keep it out of your configurati
 
 - `cloud` (String) Cleura cloud: `public`, `compliant`, or the name of a private cloud (e.g. `acme-corp`). Used as the Gardener region tag. Only public and compliant have a default API URL; private clouds require url. May also be provided via CLEURA_CLOUD.
 - `profile` (String) cleura CLI profile to read fallback credentials from. Only consulted when username/token are not set in the configuration or environment. Defaults to the CLI's own current profile.
-- `project_id` (String) Default OpenStack project ID for resources and data sources that work in a project and do not set their own project_id: the Gardener resources, cleura_gardener_shoot_oidc_kubeconfig, and cleura_openstack_volume_recovery_service. Not used by the OpenStack identity resources and data sources (projects, users, role assignments). May also be provided via CLEURA_PROJECT_ID.
+- `project_id` (String) Default OpenStack project ID for resources and data sources that work in a project and do not set their own project_id: cleura_gardener_shoot, cleura_gardener_shoot_kubeconfig, cleura_gardener_shoot_oidc_kubeconfig, and cleura_openstack_volume_recovery_service. Not used by the OpenStack identity resources and data sources (projects, users, role assignments). May also be provided via CLEURA_PROJECT_ID.
 - `region` (String) OpenStack region tag, matched case-sensitively — enter it exactly as Cleura reports it (e.g. Sto2, Fra1, Kna1 on public cloud; sto-com on compliant). Never read from the cleura CLI. May also be provided via CLEURA_REGION.
 - `token` (String, Sensitive) Token for Cleura Cloud API. May also be provided via CLEURA_API_TOKEN environment variable.
 - `url` (String) URI for the Cleura Cloud API. Required for private clouds. When omitted, defaults for public and compliant cloud only. May also be provided via CLEURA_API_URL.
