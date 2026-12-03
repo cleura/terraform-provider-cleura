@@ -2,7 +2,9 @@
 
 ## v0.4.1
 
-This release fixes planning a `cleura_gardener_shoot` whose `shoot_provider` isn't known yet, and corrects the documentation.
+This release fixes how `cleura_gardener_shoot` waits for Gardener when a cluster is created, updated or destroyed, and planning a cluster whose `shoot_provider` isn't known yet.
+It also corrects the documentation.
+No configuration changes are needed.
 
 ### Fixed
 
