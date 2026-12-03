@@ -775,15 +775,32 @@ func (r *GardenerShootResource) ModifyPlan(ctx context.Context, req resource.Mod
 	// and trip "Provider produced inconsistent result after apply".
 	replacing := false
 
+	// shoot_provider, or a block inside it, can be unknown at plan time (built
+	// from a value known only after apply) or null (Crossplane/Upjet calls
+	// PlanResourceChange without Terraform core's required-attribute check).
+	// The parent is checked first: when shoot_provider is unknown or null, the
+	// generated value's nested fields are zero values that report null, so they
+	// alone cannot tell an unknown parent from a null one.
+	spUnknown := plan.ShootProvider.IsUnknown()
+	spNull := plan.ShootProvider.IsNull()
+	spKnown := !spUnknown && !spNull
+	infraKnown := spKnown &&
+		!plan.ShootProvider.InfrastructureConfig.IsNull() && !plan.ShootProvider.InfrastructureConfig.IsUnknown()
+	workersKnown := spKnown &&
+		!plan.ShootProvider.Workers.IsNull() && !plan.ShootProvider.Workers.IsUnknown()
+
 	// Plan-side InfrastructureConfig — needed both for the immutable-field replace
 	// decision here and for the network_id/router_id/workers_network_cidr pinning
-	// further down.
-	infraConfigValuable, diags := resource_gardener_shoot.InfrastructureConfigType{}.ValueFromObject(ctx, plan.ShootProvider.InfrastructureConfig)
-	resp.Diagnostics.Append(diags...)
-	if resp.Diagnostics.HasError() {
-		return
+	// further down. Read only when known; it stays null (and unused) otherwise.
+	infraConfigPlan := resource_gardener_shoot.NewInfrastructureConfigValueNull()
+	if infraKnown {
+		infraConfigValuable, diags := resource_gardener_shoot.InfrastructureConfigType{}.ValueFromObject(ctx, plan.ShootProvider.InfrastructureConfig)
+		resp.Diagnostics.Append(diags...)
+		if resp.Diagnostics.HasError() {
+			return
+		}
+		infraConfigPlan = infraConfigValuable.(resource_gardener_shoot.InfrastructureConfigValue)
 	}
-	infraConfigPlan := infraConfigValuable.(resource_gardener_shoot.InfrastructureConfigValue)
 	infraConfigState := resource_gardener_shoot.NewInfrastructureConfigValueNull()
 
 	// Consistent wording for every change that forces a destroy + recreate.
@@ -797,8 +814,9 @@ func (r *GardenerShootResource) ModifyPlan(ctx context.Context, req resource.Mod
 			return
 		}
 
-		if !state.ShootProvider.InfrastructureConfig.IsNull() {
-			infraConfigValuable, diags = resource_gardener_shoot.InfrastructureConfigType{}.ValueFromObject(ctx, state.ShootProvider.InfrastructureConfig)
+		if !state.ShootProvider.IsNull() && !state.ShootProvider.IsUnknown() &&
+			!state.ShootProvider.InfrastructureConfig.IsNull() && !state.ShootProvider.InfrastructureConfig.IsUnknown() {
+			infraConfigValuable, diags := resource_gardener_shoot.InfrastructureConfigType{}.ValueFromObject(ctx, state.ShootProvider.InfrastructureConfig)
 			resp.Diagnostics.Append(diags...)
 			if resp.Diagnostics.HasError() {
 				return
@@ -838,14 +856,34 @@ func (r *GardenerShootResource) ModifyPlan(ctx context.Context, req resource.Mod
 		// cluster creation: the Cleura edit API accepts no shoot_provider fields, so
 		// an in-place change would silently no-op and trip "inconsistent result
 		// after apply". Force a replace instead (mirroring name / HA above).
+		//
+		// A value not yet known counts as changed, as the framework's own
+		// RequiresReplace treats it. A null shoot_provider (only reachable when
+		// core validation is skipped) gives nothing to compare, so skip it; a null
+		// infrastructure_config likewise skips floating_pool_name.
 		var immutableChanged []string
-		if !infraConfigPlan.FloatingPoolName.Equal(infraConfigState.FloatingPoolName) {
-			resp.RequiresReplace = append(resp.RequiresReplace, path.Root("shoot_provider").AtName("infrastructure_config").AtName("floating_pool_name"))
-			immutableChanged = append(immutableChanged, "floating_pool_name")
-		}
-		if !plan.ShootProvider.LoadBalancerProvider.Equal(state.ShootProvider.LoadBalancerProvider) {
-			resp.RequiresReplace = append(resp.RequiresReplace, path.Root("shoot_provider").AtName("load_balancer_provider"))
-			immutableChanged = append(immutableChanged, "load_balancer_provider")
+		if !spNull {
+			// unknown when the whole shoot_provider or its infrastructure_config is
+			floatingPoolPlan := basetypes.NewStringUnknown()
+			compareFloatingPool := true
+			if infraKnown {
+				floatingPoolPlan = infraConfigPlan.FloatingPoolName
+			} else if !spUnknown && plan.ShootProvider.InfrastructureConfig.IsNull() {
+				compareFloatingPool = false
+			}
+			if compareFloatingPool && !floatingPoolPlan.Equal(infraConfigState.FloatingPoolName) {
+				resp.RequiresReplace = append(resp.RequiresReplace, path.Root("shoot_provider").AtName("infrastructure_config").AtName("floating_pool_name"))
+				immutableChanged = append(immutableChanged, "floating_pool_name")
+			}
+
+			loadBalancerPlan := basetypes.NewStringUnknown()
+			if spKnown {
+				loadBalancerPlan = plan.ShootProvider.LoadBalancerProvider
+			}
+			if !loadBalancerPlan.Equal(state.ShootProvider.LoadBalancerProvider) {
+				resp.RequiresReplace = append(resp.RequiresReplace, path.Root("shoot_provider").AtName("load_balancer_provider"))
+				immutableChanged = append(immutableChanged, "load_balancer_provider")
+			}
 		}
 		// network_id / router_id / workers_network_cidr are Optional+Computed: only
 		// an explicit, different known value is a real change (an omitted field is
@@ -964,137 +1002,149 @@ func (r *GardenerShootResource) ModifyPlan(ctx context.Context, req resource.Mod
 		plan.Networking = pinned
 	}
 
-	// Handle NetworkId: Optional+Computed without schema default
-	if infraConfigPlan.NetworkId.IsUnknown() || infraConfigPlan.NetworkId.IsNull() {
-		if req.State.Raw.IsNull() || replacing {
-			// CREATE / REPLACE: leave unknown so the (re)created network's id is read back
-			infraConfigPlan.NetworkId = basetypes.NewStringUnknown()
-		} else if !infraConfigState.NetworkId.IsUnknown() {
-			infraConfigPlan.NetworkId = infraConfigState.NetworkId
+	// network_id / router_id / workers_network_cidr are pinned only when
+	// infrastructure_config is known; an unknown or null block is left as planned.
+	if infraKnown {
+		// Handle NetworkId: Optional+Computed without schema default
+		if infraConfigPlan.NetworkId.IsUnknown() || infraConfigPlan.NetworkId.IsNull() {
+			if req.State.Raw.IsNull() || replacing {
+				// CREATE / REPLACE: leave unknown so the (re)created network's id is read back
+				infraConfigPlan.NetworkId = basetypes.NewStringUnknown()
+			} else if !infraConfigState.NetworkId.IsUnknown() {
+				infraConfigPlan.NetworkId = infraConfigState.NetworkId
+			}
 		}
-	}
 
-	// Handle RouterId: Optional+Computed without schema default
-	if infraConfigPlan.RouterId.IsUnknown() || infraConfigPlan.RouterId.IsNull() {
-		if req.State.Raw.IsNull() || replacing {
-			// CREATE / REPLACE: leave unknown so the (re)created router's id is read back
-			infraConfigPlan.RouterId = basetypes.NewStringUnknown()
-		} else if !infraConfigState.RouterId.IsUnknown() {
-			infraConfigPlan.RouterId = infraConfigState.RouterId
+		// Handle RouterId: Optional+Computed without schema default
+		if infraConfigPlan.RouterId.IsUnknown() || infraConfigPlan.RouterId.IsNull() {
+			if req.State.Raw.IsNull() || replacing {
+				// CREATE / REPLACE: leave unknown so the (re)created router's id is read back
+				infraConfigPlan.RouterId = basetypes.NewStringUnknown()
+			} else if !infraConfigState.RouterId.IsUnknown() {
+				infraConfigPlan.RouterId = infraConfigState.RouterId
+			}
 		}
-	}
 
-	// Handle WorkersNetworkCidr: Optional+Computed without schema default
-	if infraConfigPlan.WorkersNetworkCidr.IsUnknown() || infraConfigPlan.WorkersNetworkCidr.IsNull() {
-		if req.State.Raw.IsNull() || replacing {
-			// CREATE / REPLACE: leave unknown so the (re)created cidr is read back
-			infraConfigPlan.WorkersNetworkCidr = basetypes.NewStringUnknown()
-		} else if !infraConfigState.WorkersNetworkCidr.IsUnknown() {
-			infraConfigPlan.WorkersNetworkCidr = infraConfigState.WorkersNetworkCidr
+		// Handle WorkersNetworkCidr: Optional+Computed without schema default
+		if infraConfigPlan.WorkersNetworkCidr.IsUnknown() || infraConfigPlan.WorkersNetworkCidr.IsNull() {
+			if req.State.Raw.IsNull() || replacing {
+				// CREATE / REPLACE: leave unknown so the (re)created cidr is read back
+				infraConfigPlan.WorkersNetworkCidr = basetypes.NewStringUnknown()
+			} else if !infraConfigState.WorkersNetworkCidr.IsUnknown() {
+				infraConfigPlan.WorkersNetworkCidr = infraConfigState.WorkersNetworkCidr
+			}
 		}
-	}
 
-	// Convert the potentially updated InfrastructureConfig back into basetypes.ObjectValue, and update the plan
-	infraConfigObject, diags := infraConfigPlan.ToObjectValue(ctx)
-	resp.Diagnostics.Append(diags...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	plan.ShootProvider.InfrastructureConfig = infraConfigObject
-
-	// Handle Workers: Optional+Computed without schema default
-	var workersListPlan []resource_gardener_shoot.WorkersValue
-	resp.Diagnostics.Append(plan.ShootProvider.Workers.ElementsAs(ctx, &workersListPlan, false)...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-
-	var workersListState []resource_gardener_shoot.WorkersValue
-	if !state.ShootProvider.Workers.IsNull() {
-		resp.Diagnostics.Append(state.ShootProvider.Workers.ElementsAs(ctx, &workersListState, false)...)
+		// Convert the potentially updated InfrastructureConfig back into basetypes.ObjectValue, and update the plan
+		infraConfigObject, diags := infraConfigPlan.ToObjectValue(ctx)
+		resp.Diagnostics.Append(diags...)
 		if resp.Diagnostics.HasError() {
 			return
 		}
+		plan.ShootProvider.InfrastructureConfig = infraConfigObject
 	}
 
-	if !req.State.Raw.IsNull() && len(workersListPlan) != len(workersListState) {
-		resp.Diagnostics.AddWarning(
-			"Changing number of worker groups",
-			"Adding or removing worker groups may cause temporary downtime or over-provisioning. Consider keeping the same number of groups and updating config in place.",
-		)
+	// Workers are pinned only when the list is known; an unknown or null list
+	// is left as planned.
+	if workersKnown {
+		// Handle Workers: Optional+Computed without schema default
+		var workersListPlan []resource_gardener_shoot.WorkersValue
+		resp.Diagnostics.Append(plan.ShootProvider.Workers.ElementsAs(ctx, &workersListPlan, false)...)
+		if resp.Diagnostics.HasError() {
+			return
+		}
+
+		var workersListState []resource_gardener_shoot.WorkersValue
+		if !state.ShootProvider.Workers.IsNull() && !state.ShootProvider.Workers.IsUnknown() {
+			resp.Diagnostics.Append(state.ShootProvider.Workers.ElementsAs(ctx, &workersListState, false)...)
+			if resp.Diagnostics.HasError() {
+				return
+			}
+		}
+
+		if !req.State.Raw.IsNull() && len(workersListPlan) != len(workersListState) {
+			resp.Diagnostics.AddWarning(
+				"Changing number of worker groups",
+				"Adding or removing worker groups may cause temporary downtime or over-provisioning. Consider keeping the same number of groups and updating config in place.",
+			)
+		}
+
+		workersMapState := WorkersListToMap(workersListState)
+
+		for i, workerPlan := range workersListPlan {
+			// A known list can hold an unknown element (workers = [local.obj]); leave it as planned.
+			if workerPlan.IsUnknown() || workerPlan.IsNull() {
+				continue
+			}
+			workerState, exists := workersMapState[workerPlan.Name.ValueString()]
+
+			if workerPlan.Maximum.IsUnknown() || workerPlan.Maximum.IsNull() {
+				if req.State.Raw.IsNull() || replacing {
+					workersListPlan[i].Maximum = basetypes.NewInt64Unknown()
+				} else if exists && !workerState.Maximum.IsUnknown() {
+					workersListPlan[i].Maximum = workerState.Maximum
+				}
+			}
+
+			if workerPlan.Minimum.IsUnknown() || workerPlan.Minimum.IsNull() {
+				if req.State.Raw.IsNull() || replacing {
+					workersListPlan[i].Minimum = basetypes.NewInt64Unknown()
+				} else if exists && !workerState.Minimum.IsUnknown() {
+					workersListPlan[i].Minimum = workerState.Minimum
+				}
+			}
+
+			if workerPlan.MaxSurge.IsUnknown() || workerPlan.MaxSurge.IsNull() {
+				if req.State.Raw.IsNull() || replacing {
+					workersListPlan[i].MaxSurge = basetypes.NewInt64Unknown()
+				} else if exists && !workerState.MaxSurge.IsUnknown() {
+					workersListPlan[i].MaxSurge = workerState.MaxSurge
+				}
+			}
+
+			if workerPlan.Taints.IsUnknown() || workerPlan.Taints.IsNull() {
+				// Not managed by Terraform: send empty array to remove server-side values
+				emptyTaints, d := basetypes.NewListValueFrom(ctx, resource_gardener_shoot.TaintsValue{}.Type(ctx), []resource_gardener_shoot.TaintsValue{})
+				resp.Diagnostics.Append(d...)
+				if !resp.Diagnostics.HasError() {
+					workersListPlan[i].Taints = emptyTaints
+				}
+			}
+
+			if workerPlan.Zones.IsUnknown() || workerPlan.Zones.IsNull() {
+				if req.State.Raw.IsNull() || replacing {
+					workersListPlan[i].Zones = basetypes.NewListUnknown(basetypes.StringType{})
+				} else if exists && !workerState.Zones.IsUnknown() {
+					workersListPlan[i].Zones = workerState.Zones
+				}
+			}
+
+			if workerPlan.Annotations.IsUnknown() || workerPlan.Annotations.IsNull() {
+				// Not managed by Terraform: send empty array to remove server-side values
+				emptyAnnotations, d := basetypes.NewListValueFrom(ctx, resource_gardener_shoot.AnnotationsValue{}.Type(ctx), []resource_gardener_shoot.AnnotationsValue{})
+				resp.Diagnostics.Append(d...)
+				if !resp.Diagnostics.HasError() {
+					workersListPlan[i].Annotations = emptyAnnotations
+				}
+			}
+
+			if workerPlan.Labels.IsUnknown() || workerPlan.Labels.IsNull() {
+				// Not managed by Terraform: send empty array to remove server-side values
+				emptyLabels, d := basetypes.NewListValueFrom(ctx, resource_gardener_shoot.LabelsValue{}.Type(ctx), []resource_gardener_shoot.LabelsValue{})
+				resp.Diagnostics.Append(d...)
+				if !resp.Diagnostics.HasError() {
+					workersListPlan[i].Labels = emptyLabels
+				}
+			}
+		}
+
+		workersListValue, diags := basetypes.NewListValueFrom(ctx, resource_gardener_shoot.WorkersValue{}.Type(ctx), workersListPlan)
+		resp.Diagnostics.Append(diags...)
+		if resp.Diagnostics.HasError() {
+			return
+		}
+		plan.ShootProvider.Workers = workersListValue
 	}
-
-	workersMapState := WorkersListToMap(workersListState)
-
-	for i, workerPlan := range workersListPlan {
-		workerState, exists := workersMapState[workerPlan.Name.ValueString()]
-
-		if workerPlan.Maximum.IsUnknown() || workerPlan.Maximum.IsNull() {
-			if req.State.Raw.IsNull() || replacing {
-				workersListPlan[i].Maximum = basetypes.NewInt64Unknown()
-			} else if exists && !workerState.Maximum.IsUnknown() {
-				workersListPlan[i].Maximum = workerState.Maximum
-			}
-		}
-
-		if workerPlan.Minimum.IsUnknown() || workerPlan.Minimum.IsNull() {
-			if req.State.Raw.IsNull() || replacing {
-				workersListPlan[i].Minimum = basetypes.NewInt64Unknown()
-			} else if exists && !workerState.Minimum.IsUnknown() {
-				workersListPlan[i].Minimum = workerState.Minimum
-			}
-		}
-
-		if workerPlan.MaxSurge.IsUnknown() || workerPlan.MaxSurge.IsNull() {
-			if req.State.Raw.IsNull() || replacing {
-				workersListPlan[i].MaxSurge = basetypes.NewInt64Unknown()
-			} else if exists && !workerState.MaxSurge.IsUnknown() {
-				workersListPlan[i].MaxSurge = workerState.MaxSurge
-			}
-		}
-
-		if workerPlan.Taints.IsUnknown() || workerPlan.Taints.IsNull() {
-			// Not managed by Terraform: send empty array to remove server-side values
-			emptyTaints, d := basetypes.NewListValueFrom(ctx, resource_gardener_shoot.TaintsValue{}.Type(ctx), []resource_gardener_shoot.TaintsValue{})
-			resp.Diagnostics.Append(d...)
-			if !resp.Diagnostics.HasError() {
-				workersListPlan[i].Taints = emptyTaints
-			}
-		}
-
-		if workerPlan.Zones.IsUnknown() || workerPlan.Zones.IsNull() {
-			if req.State.Raw.IsNull() || replacing {
-				workersListPlan[i].Zones = basetypes.NewListUnknown(basetypes.StringType{})
-			} else if exists && !workerState.Zones.IsUnknown() {
-				workersListPlan[i].Zones = workerState.Zones
-			}
-		}
-
-		if workerPlan.Annotations.IsUnknown() || workerPlan.Annotations.IsNull() {
-			// Not managed by Terraform: send empty array to remove server-side values
-			emptyAnnotations, d := basetypes.NewListValueFrom(ctx, resource_gardener_shoot.AnnotationsValue{}.Type(ctx), []resource_gardener_shoot.AnnotationsValue{})
-			resp.Diagnostics.Append(d...)
-			if !resp.Diagnostics.HasError() {
-				workersListPlan[i].Annotations = emptyAnnotations
-			}
-		}
-
-		if workerPlan.Labels.IsUnknown() || workerPlan.Labels.IsNull() {
-			// Not managed by Terraform: send empty array to remove server-side values
-			emptyLabels, d := basetypes.NewListValueFrom(ctx, resource_gardener_shoot.LabelsValue{}.Type(ctx), []resource_gardener_shoot.LabelsValue{})
-			resp.Diagnostics.Append(d...)
-			if !resp.Diagnostics.HasError() {
-				workersListPlan[i].Labels = emptyLabels
-			}
-		}
-	}
-
-	workersListValue, diags := basetypes.NewListValueFrom(ctx, resource_gardener_shoot.WorkersValue{}.Type(ctx), workersListPlan)
-	resp.Diagnostics.Append(diags...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	plan.ShootProvider.Workers = workersListValue
 
 	resp.Diagnostics.Append(resp.Plan.Set(ctx, &plan)...)
 }
