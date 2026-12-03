@@ -2,7 +2,7 @@
 
 ## v0.4.1
 
-This release fixes planning a `cleura_gardener_shoot` whose `shoot_provider` isn't known yet.
+This release fixes planning a `cleura_gardener_shoot` whose `shoot_provider` isn't known yet, and corrects the documentation.
 
 ### Fixed
 
@@ -12,8 +12,15 @@ This release fixes planning a `cleura_gardener_shoot` whose `shoot_provider` isn
   A destroy run again while a delete is in progress, for example after an interrupted one or a Crossplane retry, now waits for that delete instead of failing with `API error 409` (`Shoot is already marked for deletion`).
 - **`cleura_gardener_shoot` plans when `shoot_provider` is unknown or null.**
   A `shoot_provider`, `infrastructure_config` or `workers` built from a value known only after apply no longer fails the plan with `Attribute Missing: floating_pool_name is missing from object`.
-  On an existing cluster, an unknown `floating_pool_name` or `load_balancer_provider` plans a replacement, as with any other setting that can't change in place.
+  On an existing cluster, Terraform now plans a replacement when `floating_pool_name` or `load_balancer_provider` is known only after apply, because neither can be changed in place and the value may differ.
   The Crossplane provider can now observe a cluster read-only (`managementPolicies: ["Observe"]` with an empty `forProvider`), which sends a null `shoot_provider`.
+- **Documentation corrected after a review against the code and live tests.**
+  - `cleura_openstack_volume_recovery_service` is listed with the other resources, and the provider's `project_id` is documented as its default too.
+  - The OpenStack identity guide describes how the domain is found since v0.4.0 (identity authorities), and no longer claims that every `cleura_openstack_*` resource has `domain_id`.
+  - `cleura_openstack_user`: switching between `password` and `password_wo` can send the password; the page said it didn't.
+  - `cleura_gardener_authentication_configuration`: a configuration belongs to the cloud, not a region, and groups mapped with `groups.expression` have no `oidc:<alias>:` prefix.
+  - `cleura_gardener_shoot_kubeconfig`: the renewal warning is named correctly, and an outdated attribute list is removed.
+  - Smaller corrections to the authentication guide, the README and the shoot page.
 
 ## v0.4.0
 
