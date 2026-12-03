@@ -1,11 +1,15 @@
 # Changelog
 
-## Unreleased
+## v0.4.1
 
-A documentation-only release; the provider behaves exactly as in v0.4.0.
+This release fixes planning a `cleura_gardener_shoot` whose `shoot_provider` isn't known yet, and corrects the documentation.
 
 ### Fixed
 
+- **`cleura_gardener_shoot` plans when `shoot_provider` is unknown or null.**
+  A `shoot_provider`, `infrastructure_config` or `workers` built from a value known only after apply no longer fails the plan with `Attribute Missing: floating_pool_name is missing from object`.
+  On an existing cluster, an unknown `floating_pool_name` or `load_balancer_provider` plans a replacement, as with any other setting that can't change in place.
+  The Crossplane provider can now observe a cluster read-only (`managementPolicies: ["Observe"]` with an empty `forProvider`), which sends a null `shoot_provider`.
 - **Documentation corrected after a review against the code and live tests.**
   - `cleura_openstack_volume_recovery_service` is listed with the other resources, and the provider's `project_id` is documented as its default too.
   - The OpenStack identity guide describes how the domain is found since v0.4.0 (identity authorities), and no longer claims that every `cleura_openstack_*` resource has `domain_id`.
