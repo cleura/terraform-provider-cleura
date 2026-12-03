@@ -8,7 +8,7 @@ This release fixes planning a `cleura_gardener_shoot` whose `shoot_provider` isn
 
 - **`cleura_gardener_shoot` plans when `shoot_provider` is unknown or null.**
   A `shoot_provider`, `infrastructure_config` or `workers` built from a value known only after apply no longer fails the plan with `Attribute Missing: floating_pool_name is missing from object`.
-  On an existing cluster, a `floating_pool_name` or `load_balancer_provider` known only after apply now plans a replacement, because the value may change and neither can change in place.
+  On an existing cluster, Terraform now plans a replacement when `floating_pool_name` or `load_balancer_provider` is known only after apply, because neither can be changed in place and the value may differ.
   The Crossplane provider can now observe a cluster read-only (`managementPolicies: ["Observe"]` with an empty `forProvider`), which sends a null `shoot_provider`.
 - **Documentation corrected after a review against the code and live tests.**
   - `cleura_openstack_volume_recovery_service` is listed with the other resources, and the provider's `project_id` is documented as its default too.
