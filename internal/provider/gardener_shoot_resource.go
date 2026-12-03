@@ -708,7 +708,20 @@ func (r *GardenerShootResource) Delete(ctx context.Context, req resource.DeleteR
 		return
 	}
 
-	if response.StatusCode < 200 || response.StatusCode >= 300 {
+	if response.StatusCode == http.StatusConflict {
+		// A shoot that is already being deleted answers a repeated DELETE with
+		// 409 "Shoot is already marked for deletion": a destroy retried after an
+		// interrupted one, or Crossplane retrying a delete. The delete goal is
+		// already in progress, so wait for it like any other delete.
+		gone, deleting := r.shootDeletionInProgress(ctx, projectID, data.Name.ValueString(), body)
+		if gone {
+			return
+		}
+		if !deleting {
+			resp.Diagnostics.AddError(fmt.Sprintf("API error %d", response.StatusCode), string(body))
+			return
+		}
+	} else if response.StatusCode < 200 || response.StatusCode >= 300 {
 		resp.Diagnostics.AddError(fmt.Sprintf("API error %d", response.StatusCode), string(body))
 		return
 	}
@@ -717,6 +730,25 @@ func (r *GardenerShootResource) Delete(ctx context.Context, req resource.DeleteR
 	if resp.Diagnostics.HasError() {
 		return
 	}
+}
+
+// shootDeletionInProgress tells, after a DELETE answered 409, whether the shoot
+// is already gone or already being deleted. The API exposes no deletion
+// timestamp, so the shoot's state is read first: a 404, or a last operation of
+// type Delete. Right after a DELETE the last operation can still be the
+// previous one, so the 409's own message ("already marked for deletion") is
+// the fallback.
+func (r *GardenerShootResource) shootDeletionInProgress(ctx context.Context, projectID, shootName string, conflictBody []byte) (gone, deleting bool) {
+	shoot, err := r.config.Client.GardenerGetShootWithResponse(ctx, r.config.Cloud, r.config.Region, projectID, shootName)
+	if err == nil && shoot != nil {
+		if shoot.StatusCode() == http.StatusNotFound {
+			return true, false
+		}
+		if shoot.JSON200 != nil && shoot.JSON200.LastOperation != nil && shoot.JSON200.LastOperation.Type == api.Delete {
+			return false, true
+		}
+	}
+	return false, strings.Contains(strings.ToLower(string(conflictBody)), "marked for deletion")
 }
 
 // ValidateConfig rejects invalid networking combinations at plan time, before any
