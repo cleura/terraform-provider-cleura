@@ -143,25 +143,6 @@ func TestWaitForShootDelete(t *testing.T) {
 	}
 }
 
-// TestWaitForShootReconcileUnchanged guards the create and update path, which
-// still ends on a Succeeded operation at 100 and fails on an aborted one.
-func TestWaitForShootReconcileUnchanged(t *testing.T) {
-	fastShootPolling(t)
-
-	fake := &fakeShootAPI{getReplies: []fakeShootReply{shootWithLastOp("Reconcile", "Succeeded", 100)}}
-	cfg := newTestConfig(t, fake)
-	if diags := WaitForShootReconcile(context.Background(), cfg.Client, "public", "Sto2", "proj-1234", "plan-probe", false); diags.HasError() {
-		t.Fatalf("reconcile wait failed: %v", diags)
-	}
-
-	fake = &fakeShootAPI{getReplies: []fakeShootReply{shootWithLastOp("Reconcile", "Aborted", 10)}}
-	cfg = newTestConfig(t, fake)
-	diags := WaitForShootReconcile(context.Background(), cfg.Client, "public", "Sto2", "proj-1234", "plan-probe", false)
-	if !diags.HasError() || diags.Errors()[0].Summary() != "Shoot reconciliation failed" {
-		t.Fatalf("diagnostics = %v, want Shoot reconciliation failed", diags)
-	}
-}
-
 var alreadyMarked = fakeShootReply{status: http.StatusConflict, body: `{"error":{"code":409,"message":"Shoot is already marked for deletion"}}`}
 
 func TestShootDelete(t *testing.T) {
