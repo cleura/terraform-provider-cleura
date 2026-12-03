@@ -11,8 +11,10 @@ import (
 	"github.com/cleura/cleura-client-go/cleura"
 )
 
+// shootReconcilePollInterval is a variable so tests can poll a fake API quickly.
+var shootReconcilePollInterval = 15 * time.Second
+
 const (
-	shootReconcilePollInterval   = 15 * time.Second
 	shootReconcileTimeout        = 60 * time.Minute
 	shootReconcileRequestTimeout = 2 * time.Minute // Per-request limit; connection may be stale after sleep
 	shootReconcileMaxRetries     = 5
@@ -113,14 +115,24 @@ func WaitForShootReconcile(ctx context.Context, client *cleura.Client, gardenerR
 			return diagnostics
 		}
 
-		shoot := response.JSON200
-		lastOp := shoot.LastOperation
+		lastOp := response.JSON200.LastOperation
 
-		if lastOp == nil {
+		if waitForDelete {
+			// Only a 404 (handled above) means the shoot is gone. Right after the
+			// DELETE, last_operation is often still the previous operation: a
+			// reconcile the delete aborted (state Aborted) or one that finished
+			// (Succeeded, progress 100). Neither says anything about the delete, so
+			// only a failed Delete operation ends the wait early.
+			if lastOp != nil && lastOp.Type == api.Delete && isFailedShootOperation(lastOp.State) {
+				diagnostics.AddError("Shoot deletion failed",
+					fmt.Sprintf("last operation state: %s, description: %s", lastOp.State, lastOp.Description))
+				return diagnostics
+			}
+		} else if lastOp == nil {
 			// No last operation yet (e.g. shoot just created), keep polling
 		} else if lastOp.Progress == 100 && lastOp.State == api.GardenerShootLastOperationStateSucceeded {
 			return diagnostics
-		} else if lastOp.State == api.GardenerShootLastOperationStateError || lastOp.State == api.GardenerShootLastOperationStateFailed || lastOp.State == api.GardenerShootLastOperationStateAborted {
+		} else if isFailedShootOperation(lastOp.State) {
 			diagnostics.AddError("Shoot reconciliation failed",
 				fmt.Sprintf("last operation state: %s, description: %s", lastOp.State, lastOp.Description))
 			return diagnostics
@@ -134,4 +146,14 @@ func WaitForShootReconcile(ctx context.Context, client *cleura.Client, gardenerR
 			// Poll again
 		}
 	}
+}
+
+// isFailedShootOperation reports whether a last operation ended in Error,
+// Failed or Aborted.
+func isFailedShootOperation(state api.GardenerShootLastOperationState) bool {
+	switch state {
+	case api.GardenerShootLastOperationStateError, api.GardenerShootLastOperationStateFailed, api.GardenerShootLastOperationStateAborted:
+		return true
+	}
+	return false
 }
