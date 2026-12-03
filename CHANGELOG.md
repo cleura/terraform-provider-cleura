@@ -10,6 +10,11 @@ This release fixes planning a `cleura_gardener_shoot` whose `shoot_provider` isn
   The wait now ends only when the cluster is gone, or fails when Gardener reports the delete as `Failed`; a delete that Gardener retries (`Error` or `Aborted`) is waited for.
   It used to look at whatever operation ran last: destroying a cluster that was still reconciling failed with `Shoot reconciliation failed: last operation state: Aborted`, and destroying a stable cluster could return while it was still being deleted.
   A destroy run again while a delete is in progress, for example after an interrupted one or a Crossplane retry, now waits for that delete instead of failing with `API error 409` (`Shoot is already marked for deletion`).
+- **Creating or updating a `cleura_gardener_shoot` waits through errors that Gardener retries.**
+  The wait used to fail as soon as the operation showed `Error` or `Aborted`, which Gardener usually recovers from by itself.
+  A create that failed this way left the cluster tainted, so the next apply would destroy and recreate it.
+  Now only `Failed`, which is final, ends the wait with an error, and the error lists Gardener's last errors and their codes.
+  A cluster that is deleted during the wait stops it with `Shoot is being deleted`, and a timeout names the operation the cluster was stuck in.
 - **`cleura_gardener_shoot` plans when `shoot_provider` is unknown or null.**
   A `shoot_provider`, `infrastructure_config` or `workers` built from a value known only after apply no longer fails the plan with `Attribute Missing: floating_pool_name is missing from object`.
   On an existing cluster, Terraform now plans a replacement when `floating_pool_name` or `load_balancer_provider` is known only after apply, because neither can be changed in place and the value may differ.
