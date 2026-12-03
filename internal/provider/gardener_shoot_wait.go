@@ -55,7 +55,7 @@ func WaitForShootReconcile(ctx context.Context, client *cleura.Client, gardenerR
 					"shoot still exists after the timeout")
 			} else {
 				diagnostics.AddError("Timeout waiting for shoot reconciliation",
-					"shoot did not reach Progress=100 and State=Succeeded within the timeout"+describeShootState(lastSeen))
+					"The shoot did not reach Progress=100 and State=Succeeded within the timeout."+describeShootState(lastSeen))
 			}
 			return diagnostics
 		}
@@ -176,7 +176,7 @@ func describeShootState(shoot *api.GardenerShootShoot) string {
 		return ""
 	}
 	op := shoot.LastOperation
-	return fmt.Sprintf(". Last operation: %s, %s, %d%%: %s", op.Type, op.State, op.Progress, op.Description) + describeShootErrors(shoot)
+	return fmt.Sprintf("\nLast operation: %s, %s, %d%%: %s", op.Type, op.State, op.Progress, op.Description) + describeShootErrors(shoot)
 }
 
 // describeShootErrors lists the shoot's last errors with their Gardener error
@@ -186,7 +186,7 @@ func describeShootErrors(shoot *api.GardenerShootShoot) string {
 		return ""
 	}
 	var b strings.Builder
-	b.WriteString(". Last errors:")
+	b.WriteString("\nLast errors:")
 	for _, e := range shoot.Status.LastErrors {
 		b.WriteString("\n- ")
 		if len(e.Codes) > 0 {
